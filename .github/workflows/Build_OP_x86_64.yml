@@ -72,21 +72,25 @@ jobs:
         chmod +x ./customize.sh && ./customize.sh
         cd openwrt
 
-        echo "=== Check customize.sh for ssr-plus ==="
-        grep -n "ssr-plus" ../customize.sh || true
+        # 1. 若仍残留 helloworld feed，按需移除并刷新索引（若已彻底移除可保留 || true）
+        sed -i '/helloworld/d' feeds.conf.default || true
+        rm -rf package/feeds/helloworld feeds/helloworld feeds/helloworld.tmp || true
+        ./scripts/feeds update -i || true
 
+        # 2. 删除 .config 中所有 ssr-plus 相关配置（含 CONFIG_DEFAULT_ 与 INCLUDE_*）
         sed -i '/ssr-plus/d' .config
         printf '%s\n' \
           '# CONFIG_PACKAGE_luci-app-ssr-plus is not set' \
           '# CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn is not set' >> .config
 
+        # 3. 重新生成并校验 .config
         make defconfig
 
         echo "=== ssr-plus lines after defconfig ==="
         grep -n "ssr-plus" .config || true
 
-        if grep -qE '^CONFIG_PACKAGE_.*ssr-plus=y' .config; then
-          echo "Error: ssr-plus is still enabled by Kconfig dependency!"
+        if grep -qE '^CONFIG_PACKAGE_luci-app-ssr-plus=y|^CONFIG_PACKAGE_luci-i18n-ssr-plus.*=y' .config; then
+          echo "Error: luci-app-ssr-plus package is still enabled!"
           exit 1
         fi
 
