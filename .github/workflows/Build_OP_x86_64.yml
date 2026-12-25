@@ -68,28 +68,47 @@ jobs:
       env:
         CONFIG_FILE: 'x86_64.config'
       run: |
-        [ -e "$CONFIG_FILE" ] && mv "$CONFIG_FILE" openwrt/.config
-        chmod +x ./customize.sh && ./customize.sh
+        set -euo pipefail
+
+        # 1. 放入目标配置（兼容工作流重复执行）
+        if [ -e "$CONFIG_FILE" ]; then
+          cp "$CONFIG_FILE" openwrt/.config
+        fi
+
+        # 2. 执行自定义脚本
+        if [ -f "./customize.sh" ]; then
+          chmod +x ./customize.sh
+          ./customize.sh
+        fi
+
         cd openwrt
 
-        # 1. 若仍残留 helloworld feed，按需移除并刷新索引（若已彻底移除可保留 || true）
+        # 3. 清理可能残留的 helloworld feed 与索引缓存
         sed -i '/helloworld/d' feeds.conf.default || true
-        rm -rf package/feeds/helloworld feeds/helloworld feeds/helloworld.tmp || true
+        rm -rf feeds/helloworld feeds/helloworld.tmp package/feeds/helloworld tmp/.config-package.in tmp/.packageinfo || true
         ./scripts/feeds update -i || true
 
-        # 2. 删除 .config 中所有 ssr-plus 相关配置（含 CONFIG_DEFAULT_ 与 INCLUDE_*）
+        # 4. 清理源码/target 中对 luci-app-ssr-plus 的默认包引用（若存在）
+        grep -rn "luci-app-ssr-plus" target/ package/ 2>/dev/null || true
+        find target/linux/x86 -name "Makefile" -exec sed -i 's/\bluci-app-ssr-plus\b//g' {} + || true
+
+        # 5. 清理 .config 中全部 ssr-plus 相关项（含 CONFIG_DEFAULT_ 与 INCLUDE_*）
         sed -i '/ssr-plus/d' .config
-        printf '%s\n' \
-          '# CONFIG_PACKAGE_luci-app-ssr-plus is not set' \
-          '# CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn is not set' >> .config
+        {
+          echo '# CONFIG_PACKAGE_luci-app-ssr-plus is not set'
+          echo '# CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn is not set'
+          echo '# CONFIG_DEFAULT_luci-app-ssr-plus is not set'
+        } >> .config
 
-        # 3. 重新生成并校验 .config
+        # 6. 生成最终配置并清理 defconfig 再次写回的 DEFAULT 占位符
         make defconfig
+        sed -i '/^CONFIG_DEFAULT_luci-app-ssr-plus=y$/d' .config
 
-        echo "=== ssr-plus lines after defconfig ==="
+        # 7. 校验：确保包本体与中文包均未被启用
+        echo "=== ssr-plus lines in final .config ==="
         grep -n "ssr-plus" .config || true
 
-        if grep -qE '^CONFIG_PACKAGE_luci-app-ssr-plus=y|^CONFIG_PACKAGE_luci-i18n-ssr-plus.*=y' .config; then
+        if grep -qE '^CONFIG_PACKAGE_(luci-app-ssr-plus|luci-i18n-ssr-plus.*)=y' .config; then
           echo "Error: luci-app-ssr-plus package is still enabled!"
           exit 1
         fi
